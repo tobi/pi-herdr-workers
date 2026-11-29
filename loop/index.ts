@@ -56,8 +56,9 @@ export default function (pi: ExtensionAPI) {
   scheduler = createScheduler(store);
   triggerSystem = new TriggerSystem(pi, scheduler, store, (entry, origin) => onLoopFire(entry, origin));
 
-  const MONITOR_LOG = "herdr-monitors.snapshot.v1";
-  const monitorScope = `${process.env.HERDR_SOCKET_PATH || ""}:${process.env.HERDR_WORKSPACE_ID || ""}`;
+  // v1 contained desktop pane IDs, not hc terminal authority. Never reinterpret them.
+  const MONITOR_LOG = "herdr-monitors.snapshot.v2";
+  const monitorScope = process.env.HC_SESSION || "default";
   const PENDING_LOG = "herdr-loops.pending.v1";
   let readOnlyWake = false;
   const notificationRuntime = createNotificationRuntime({

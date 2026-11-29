@@ -1,8 +1,8 @@
 # pi-herdr-workers
 
-One Pi package for **teams of agents in [Herdr](https://herdr.dev) panes**, **`/split-handoff` / `/split-fork`**, **scheduled/event/idle `/loop` re-wakes**, and **background monitors** that are just Herdr panes.
+One Pi package for **teams of agents in [Herdr](https://herdr.dev) panes**, **`/split-handoff` / `/split-fork`**, **scheduled/event/idle `/loop` re-wakes**, and **background monitors** running in persistent `hc` terminals.
 
-No extra npm dependencies. Peer APIs come from Pi (`pi-coding-agent`, `pi-tui`, `typebox`). Requires a Herdr-managed pane (`HERDR_ENV=1`) for `/team` and monitors.
+No extra npm dependencies. Peer APIs come from Pi (`pi-coding-agent`, `pi-tui`, `typebox`). Requires a Herdr-managed pane (`HERDR_ENV=1`) for `/team`; monitors require `hc` (Herdr Core) on PATH.
 
 ```bash
 pi install git:github.com/tobi/pi-herdr-workers
@@ -92,17 +92,19 @@ Read-only wakes enforce a tool-call gate (read/search/list and loop bookkeeping 
 
 ---
 
-## Monitors — Herdr panes, not hidden processes
+## Monitors — persistent `hc run` programs
 
 `MonitorCreate` / `MonitorList` / `MonitorStop`
 
-- Ensures a **Monitor** tab in the current workspace
-- Each command gets a **down-split** pane titled `mon:<hash> <command>`
-- **The same command in the same cwd reuses that pane**
-- Panes **stay open** when the command finishes
-- Creating an already-running monitor attaches to it; it never sends `ctrl+c` or restarts it
-- `MonitorStop` validates the pane identity and current process state before sending `ctrl+c` — it does not close the pane
-- Handles and command/cwd metadata survive reload; restored process status starts **unknown**, and `MonitorList` refreshes it
+- Always launches commands via **`hc run --bg`**, with the requested cwd and a stable name
+- Does not create/focus desktop tabs or splits; use `hc attach <terminal>` to watch or take over
+- Creating the same command in the same cwd attaches if it is still running; completed commands get a new terminal on rerun, retaining the old output
+- Terminals and output **remain available** after exit (no `--rm`)
+- `MonitorList` uses `hc get` / `hc read`, including the real process exit code
+- **Wait with `hc wait <terminal>`**, not sleep loops or repeated status polling
+- `MonitorStop` validates the session ownership label and cwd before `hc kill`; it keeps the terminal and never stops unrelated programs
+- Handles, ownership labels and command/cwd metadata survive reload; restored process status starts **unknown**
+- Legacy desktop-pane snapshots are not adopted or stopped; new monitors use a separate v2 journal
 
 ```text
 MonitorCreate command="npm test" description="Run test suite"

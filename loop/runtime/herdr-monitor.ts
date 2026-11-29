@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export type HerdrMonitorStatus = "running" | "idle" | "stopped" | "error" | "unknown";
@@ -8,18 +8,28 @@ export interface HerdrMonitor {
   command: string;
   cwd: string;
   description?: string;
-  paneId: string;
-  tabId: string;
+  terminalId: string;
+  name: string;
   status: HerdrMonitorStatus;
   startedAt: number;
   reused: boolean;
+  exitCode?: number;
 }
-export interface MonitorSnapshot { nextId: number; monitors: HerdrMonitor[] }
+export interface MonitorSnapshot { owner: string; nextId: number; monitors: HerdrMonitor[] }
+interface Terminal {
+  address: string;
+  cwd: string;
+  labels: Record<string, string>;
+  state: "live" | "finished";
+  exit_code?: number | null;
+}
 export const commandKey = (command: string, cwd: string) => createHash("sha256").update(`${cwd}\0${command.trim()}`).digest("hex").slice(0, 12);
 const clean = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
 
+/** Monitors are hc programs, never desktop tabs or panes. */
 export class HerdrMonitorManager {
   private byId = new Map<string, HerdrMonitor>();
+  private owner: string = randomUUID();
   private nextId = 1;
   private mutation = Promise.resolve();
   private lifetime = new AbortController();
@@ -27,134 +37,117 @@ export class HerdrMonitorManager {
   onChange?: (snapshot: MonitorSnapshot) => void;
   constructor(private exec: ExtensionAPI["exec"]) {}
 
-  snapshot(): MonitorSnapshot { return structuredClone({ nextId: this.nextId, monitors: this.list() }); }
+  snapshot(): MonitorSnapshot { return structuredClone({ owner: this.owner, nextId: this.nextId, monitors: this.list() }); }
   restore(snapshot: MonitorSnapshot) {
-    if (!Number.isSafeInteger(snapshot.nextId) || snapshot.nextId < 1 || !Array.isArray(snapshot.monitors)) throw new Error("Invalid monitor snapshot");
+    if (typeof snapshot.owner !== "string" || !snapshot.owner || !Number.isSafeInteger(snapshot.nextId) || snapshot.nextId < 1 || !Array.isArray(snapshot.monitors)) throw new Error("Invalid hc monitor snapshot");
+    this.owner = snapshot.owner;
     this.nextId = snapshot.nextId;
     // Last observed process state is not proof it is still running.
-    this.byId = new Map(snapshot.monitors.filter((m) => typeof m.paneId === "string" && typeof m.key === "string")
+    this.byId = new Map(snapshot.monitors.filter((m) => typeof m.terminalId === "string" && typeof m.name === "string" && typeof m.key === "string")
       .map((m) => [m.id, { ...m, status: "unknown" }]));
   }
   list(): HerdrMonitor[] { return [...this.byId.values()]; }
   get(id: string): HerdrMonitor | undefined { return this.byId.get(id); }
   private persist() { this.onChange?.(this.snapshot()); }
-  private async herdr(args: string[], signal?: AbortSignal): Promise<any> {
-    if (process.env.HERDR_ENV !== "1" || !process.env.HERDR_WORKSPACE_ID) throw new Error("Monitors require a Herdr-managed pane.");
+  private async hc(args: string[], signal?: AbortSignal): Promise<string> {
     signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
     signal.throwIfAborted();
-    const result = await this.exec("herdr", args, { timeout: 15000, signal });
-    signal?.throwIfAborted();
-    if (result.code !== 0 || result.killed) throw new Error(clean(result.stderr || result.stdout || "Herdr request failed"));
-    return result.stdout.trim() ? JSON.parse(result.stdout) : {};
+    const result = await this.exec("hc", args, { timeout: 15000, signal });
+    signal.throwIfAborted();
+    if (result.code !== 0 || result.killed) throw new Error(clean(result.stderr || result.stdout || "hc request failed"));
+    return result.stdout;
+  }
+  private async json<T>(args: string[], signal?: AbortSignal): Promise<T> {
+    return JSON.parse(await this.hc([...args, "--json"], signal));
   }
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.mutation.then(fn);
     this.mutation = next.then(() => {}, () => {});
     return next;
   }
+  private label(m: HerdrMonitor) { return `${this.owner}:${m.key}`; }
+  private async terminal(m: HerdrMonitor, signal?: AbortSignal): Promise<Terminal> {
+    const terminal = await this.json<Terminal>(["get", m.terminalId], signal);
+    if (!terminal.address || terminal.labels?.["pi-monitor"] !== this.label(m) || terminal.cwd !== m.cwd) {
+      throw new Error(`hc terminal ${m.terminalId} is not owned by this monitor`);
+    }
+    return terminal;
+  }
   create(command: string, description?: string, cwd = process.cwd(), signal?: AbortSignal): Promise<HerdrMonitor> {
     return this.serialize(async () => {
       signal?.throwIfAborted();
       if (!command.trim()) throw new Error("Monitor command cannot be empty.");
       const key = commandKey(command, cwd);
-      const tab = await this.ensureMonitorTab(cwd, signal);
-      const panes = await this.panes(tab.tabId, signal);
-      const existing = panes.find((p: any) => p.label?.startsWith(`mon:${key} `));
-      const previous = this.list().find((m) => m.key === key && m.paneId === existing?.pane_id);
-      let paneId: string;
-      if (existing) paneId = existing.pane_id;
-      else {
-        if (this.list().filter((m) => m.status === "running" || m.status === "unknown").length >= 25) throw new Error("25 monitors tracked; inspect MonitorList before starting more.");
-        const root = panes[0];
-        if (panes.length === 1 && !root.label && !(await this.paneIsBusy(root.pane_id, signal))) paneId = root.pane_id;
-        else {
-          const from = panes.at(-1)?.pane_id || tab.rootPaneId;
-          const split = await this.herdr(["pane", "split", "--pane", from, "--direction", "down", "--cwd", cwd, "--no-focus"], signal);
-          paneId = split?.result?.pane?.pane_id;
-          if (!paneId) throw new Error("Herdr split returned no pane ID.");
+      const previous = this.list().find((m) => m.key === key);
+      if (previous) {
+        // Validate identity before attaching or relaunching. Ambiguous launches
+        // are recovered by their pre-journaled name, never blindly repeated.
+        const terminal = await this.terminal(previous, signal);
+        if (terminal.state === "live") {
+          previous.status = "running";
+          previous.reused = true;
+          this.persist();
+          return previous;
         }
-        await this.herdr(["pane", "rename", paneId, `mon:${key} ${clean(command).slice(0, 40)}`], signal);
+        if (terminal.state !== "finished") throw new Error("Unknown hc terminal state; inspect before retrying.");
       }
-      const monitor: HerdrMonitor = previous || {
-        id: String(this.nextId++), key, command, cwd, description, paneId, tabId: tab.tabId,
-        status: "unknown", startedAt: Date.now(), reused: !!existing,
+      if (this.list().filter((m) => m.status === "running" || m.status === "unknown").length >= 25) throw new Error("25 monitors tracked; inspect MonitorList before starting more.");
+      const name = `mon-${this.owner.slice(0, 8)}-${key}`;
+      const monitor: HerdrMonitor = {
+        id: previous?.id ?? String(this.nextId++), key, command, cwd, description,
+        terminalId: name, name, status: "unknown", startedAt: Date.now(), reused: false,
       };
-      monitor.reused = !!existing;
       this.byId.set(monitor.id, monitor);
-      this.persist(); // Keep a recoverable handle BEFORE running anything.
-      if (await this.paneIsBusy(paneId, signal)) {
-        monitor.status = "running";
-        this.persist();
-        return monitor; // Attach; NEVER interrupt an existing process on create/recovery.
-      }
+      this.persist(); // Recover by name if hc starts but the response is lost.
       try {
-        const quote = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
-        await this.herdr(["pane", "run", paneId, `cd -- ${quote(cwd)} && ${command}`], signal);
+        const launched = JSON.parse(await this.hc([
+          "run", "--bg", "--json", "--name", name, "--cwd", cwd,
+          "--label", `pi-monitor=${this.label(monitor)}`, "--", command,
+        ], signal)) as { address?: string };
+        if (!launched.address) throw new Error("hc run returned no terminal address.");
+        monitor.terminalId = launched.address;
         monitor.status = "running";
-        monitor.startedAt = Date.now();
         this.persist();
         return monitor;
       } catch (error) {
-        monitor.status = "unknown"; // The CLI may have sent input before timing out.
+        monitor.status = "unknown";
         this.persist();
-        throw new Error(`Monitor pane ${paneId} needs inspection before retrying`, { cause: error });
+        throw new Error(`hc monitor ${name} needs inspection before retrying`, { cause: error });
       }
     });
   }
-  private async ownsPane(m: HerdrMonitor, signal?: AbortSignal) {
-    const got = await this.herdr(["pane", "get", m.paneId], signal);
-    return got?.result?.pane?.label?.startsWith(`mon:${m.key} `) === true;
-  }
   async refresh(m: HerdrMonitor, signal?: AbortSignal): Promise<HerdrMonitor> {
     const old = m.status;
+    const oldExit = m.exitCode;
     try {
-      if (!(await this.ownsPane(m, signal))) m.status = "error";
-      else m.status = await this.paneIsBusy(m.paneId, signal) ? "running" : old === "stopped" ? "stopped" : "idle";
+      const terminal = await this.terminal(m, signal);
+      m.terminalId = terminal.address;
+      m.exitCode = terminal.exit_code ?? undefined;
+      if (terminal.state === "live") m.status = "running";
+      else if (terminal.state === "finished") m.status = old === "stopped" ? "stopped" : m.exitCode === 0 ? "idle" : "error";
+      else m.status = "unknown";
     } catch { signal?.throwIfAborted(); m.status = "error"; }
-    if (m.status !== old) this.persist();
+    if (m.status !== old || m.exitCode !== oldExit) this.persist();
     return m;
   }
-  async readTail(paneId: string, lines = 5, signal?: AbortSignal): Promise<string[]> {
-    const raw = await this.herdr(["pane", "read", paneId, "--source", "recent-unwrapped", "--lines", String(lines)], signal);
-    const result = raw.result ?? {};
-    const text = result.text ?? result.output ?? JSON.stringify(result);
-    return String(text).split("\n").filter(Boolean).slice(-lines);
+  async readTail(terminalId: string, lines = 5, signal?: AbortSignal): Promise<string[]> {
+    const monitor = this.list().find((m) => m.terminalId === terminalId);
+    if (!monitor) throw new Error("Unknown monitor terminal");
+    await this.terminal(monitor, signal);
+    const raw = await this.json<{ text?: string }>(["read", terminalId, "--lines", String(lines)], signal);
+    return String(raw.text ?? "").split("\n").filter(Boolean).slice(-lines);
   }
   stop(id: string, signal?: AbortSignal): Promise<boolean> {
     return this.serialize(async () => {
       const m = this.get(id);
-      if (!m || (await this.refresh(m, signal)).status !== "running") return false;
-      await this.herdr(["pane", "send-keys", m.paneId, "ctrl+c"], signal);
+      if (!m) return false;
+      const terminal = await this.terminal(m, signal);
+      if (terminal.state !== "live") { await this.refresh(m, signal); return false; }
+      // kill ends only this owned program; without rm, its output remains readable.
+      await this.hc(["kill", terminal.address], signal);
       m.status = "stopped";
       this.persist();
       return true;
     });
-  }
-  private async panes(tabId: string, signal?: AbortSignal): Promise<any[]> {
-    const raw = await this.herdr(["pane", "list", "--workspace", process.env.HERDR_WORKSPACE_ID!], signal);
-    return (raw?.result?.panes ?? []).filter((p: any) => p.tab_id === tabId);
-  }
-  private async ensureMonitorTab(cwd: string, signal?: AbortSignal): Promise<{ tabId: string; rootPaneId: string }> {
-    const workspace = process.env.HERDR_WORKSPACE_ID!;
-    const raw = await this.herdr(["tab", "list", "--workspace", workspace], signal);
-    const tab = raw?.result?.tabs?.find((t: any) => t.label === "Monitor");
-    if (tab) {
-      const panes = await this.panes(tab.tab_id, signal);
-      if (!panes[0]) throw new Error("Monitor tab has no available root pane.");
-      return { tabId: tab.tab_id, rootPaneId: panes[0].pane_id };
-    }
-    const made = await this.herdr(["tab", "create", "--workspace", workspace, "--label", "Monitor", "--cwd", cwd, "--no-focus"], signal);
-    const tabId = made?.result?.tab?.tab_id;
-    const rootPaneId = made?.result?.root_pane?.pane_id;
-    if (!tabId || !rootPaneId) throw new Error("Herdr tab create returned no IDs.");
-    return { tabId, rootPaneId };
-  }
-  private async paneIsBusy(paneId: string, signal?: AbortSignal): Promise<boolean> {
-    const raw = await this.herdr(["pane", "process-info", "--pane", paneId], signal);
-    const info = raw?.result?.process_info;
-    const foreground = info?.foreground_processes;
-    // Unknown is NOT an available shell. Never type into an unclassified foreground process.
-    if (!Array.isArray(foreground) || foreground.length === 0) throw new Error(`Cannot establish shell readiness for ${paneId}`);
-    return !foreground.every((p: any) => p.pid === info.shell_pid && ["bash", "zsh", "fish", "sh"].includes(p.name));
   }
 }
