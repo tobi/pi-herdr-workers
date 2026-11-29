@@ -17,6 +17,9 @@ function formatAge(ms: number): string {
 }
 
 export function registerMonitorTools(options: MonitorToolsOptions): void {
+  // hc on PATH (or a desktop Herdr pane) is not an hc-managed session.
+  // Omit the tools entirely rather than advertising unavailable capabilities.
+  if (!process.env.HC_TERMINAL_ID) return;
   const { pi, getMonitors, updateWidget } = options;
 
   pi.registerTool({

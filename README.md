@@ -2,7 +2,7 @@
 
 One Pi package for **teams of agents in [Herdr](https://herdr.dev) panes**, **`/split-handoff` / `/split-fork`**, **scheduled/event/idle `/loop` re-wakes**, and **background monitors** running in persistent `hc` terminals.
 
-No extra npm dependencies. Peer APIs come from Pi (`pi-coding-agent`, `pi-tui`, `typebox`). Requires a Herdr-managed pane (`HERDR_ENV=1`) for `/team`; monitors require `hc` (Herdr Core) on PATH.
+No extra npm dependencies. Peer APIs come from Pi (`pi-coding-agent`, `pi-tui`, `typebox`). Requires a Herdr-managed pane (`HERDR_ENV=1`) for `/team`; monitors require an hc-managed session (`HC_TERMINAL_ID`) and `hc` (Herdr Core) on PATH.
 
 ```bash
 pi install git:github.com/tobi/pi-herdr-workers
@@ -94,7 +94,7 @@ Read-only wakes enforce a tool-call gate (read/search/list and loop bookkeeping 
 
 ## Monitors — persistent `hc run` programs
 
-`MonitorCreate` / `MonitorList` / `MonitorStop`
+`MonitorCreate` / `MonitorList` / `MonitorStop` are registered **only inside an hc session** (`HC_TERMINAL_ID` is set). Outside hc they are absent from the tool list, even if `hc` is installed or Pi is running in a desktop Herdr pane. `/loop` remains available independently.
 
 - Always launches commands via **`hc run --bg`**, with the requested cwd and a stable name
 - Does not create/focus desktop tabs or splits; use `hc attach <terminal>` to watch or take over
