@@ -417,7 +417,7 @@ export class LoopStore extends ReducerBackedStore<LoopEntry, LoopReducerState, L
         || entry.workflow.definitionRevision !== expected.definitionRevision
         || entry.workflow.activeExecution?.id !== expected.activeExecutionId
       )) {
-        return { applied: false, error: `Workflow #${id} changed; inspect LoopList and retry the transition.` };
+        return { applied: false, error: `Workflow #${id} changed; inspect loop_list and retry the transition.` };
       }
 
       const result = transitionWorkflowRun(entry.workflow, input, Date.now());

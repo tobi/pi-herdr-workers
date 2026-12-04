@@ -13,7 +13,7 @@
  *   /team from <id>                adopt an orchestrator after startup
  *   /orchestrated-by <id>          same
  *
- * Both sides get the SendToAgent tool. Delivery goes through a per-pane inbox that this
+ * Both sides get the send_to_agent tool. Delivery goes through a per-pane inbox that this
  * extension watches; receivers inject a durable custom message (steer when priority,
  * follow-up otherwise). Targets that are not a listening pi fall back to `herdr agent prompt`.
  */
@@ -33,8 +33,8 @@ const SELF_PANE = process.env.HERDR_PANE_ID ?? "";
 const ENTRY_TYPE = "herdr-worker";
 const STATUS_KEY = "herdr-worker";
 const META_SOURCE = "pi-herdr-worker";
-const TOOL_NAME = "SendToAgent";
-const CREATE_TOOL = "CreateAgentPanel";
+const TOOL_NAME = "send_to_agent";
+const CREATE_TOOL = "create_agent_panel";
 const NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
 const RESERVED = new Set(["add", "list", "release", "from", "status", "help", "adopt", "right", "down", "left", "up"]);
 type Direction = "right" | "down" | "left" | "up";
@@ -126,7 +126,7 @@ function frameMessage(env: Envelope): string {
 		"",
 		env.message.trim(),
 		"",
-		`If it needs a reply or an action, handle it: reply to ${label} with SendToAgent (their id: ${env.from.id}), which reaches them on a later turn — not a live back-and-forth. If it is just an FYI with nothing for you to do, it is fine to stay silent — no need to reply just to acknowledge it.`,
+		`If it needs a reply or an action, handle it: reply to ${label} with send_to_agent (their id: ${env.from.id}), which reaches them on a later turn — not a live back-and-forth. If it is just an FYI with nothing for you to do, it is fine to stay silent — no need to reply just to acknowledge it.`,
 	].join("\n");
 }
 
@@ -254,8 +254,8 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	/**
-	 * SendToAgent exists only while we are part of a team (orchestrating or orchestrated).
-	 * CreateAgentPanel exists only for an orchestrator (after /team was used here; never for workers).
+	 * send_to_agent exists only while we are part of a team (orchestrating or orchestrated).
+	 * create_agent_panel exists only for an orchestrator (after /team was used here; never for workers).
 	 */
 	function syncTool() {
 		const active = pi.getActiveTools();
@@ -441,7 +441,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function send(targetId: string, message: string, priority: boolean, signal?: AbortSignal): Promise<string> {
-		if (!HERDR_ENV) throw new Error("Not running inside herdr (HERDR_ENV != 1); SendToAgent is unavailable.");
+		if (!HERDR_ENV) throw new Error("Not running inside herdr (HERDR_ENV != 1); send_to_agent is unavailable.");
 		const target = await agentGet(targetId);
 		if (!target) {
 			const known = (await agentList()).map((a) => a.name ?? a.paneId);
@@ -479,7 +479,7 @@ export default function (pi: ExtensionAPI) {
 	// ── tool ──
 
 	pi.registerTool({
-		name: "SendToAgent",
+		name: "send_to_agent",
 		label: "Send To Agent",
 		description:
 			"Send a message to another of your user's agents running in a herdr pane (an orchestrator or a worker). " +
@@ -487,8 +487,8 @@ export default function (pi: ExtensionAPI) {
 			"target_id is the herdr agent name (e.g. a worker name) or pane id. priority=true steers the target mid-task (interrupts its current turn); priority=false queues a follow-up after its current work finishes.",
 		promptSnippet: "Message another herdr-hosted agent (orchestrator ↔ worker) asynchronously",
 		promptGuidelines: [
-			"Use SendToAgent to delegate to workers or report back to your orchestrator; write self-contained messages with goal, context, constraints, and what to report back.",
-			"SendToAgent is fire-and-forget: do not wait or poll for a reply — end your turn and react when the '[agent]' message arrives.",
+			"Use send_to_agent to delegate to workers or report back to your orchestrator; write self-contained messages with goal, context, constraints, and what to report back.",
+			"send_to_agent is fire-and-forget: do not wait or poll for a reply — end your turn and react when the '[agent]' message arrives.",
 		],
 		parameters: Type.Object({
 			message: Type.String({ description: "Full message body (Markdown). Self-contained: the recipient does not see your conversation." }),
@@ -502,7 +502,7 @@ export default function (pi: ExtensionAPI) {
 		// Inline UX: the interesting part is the message itself, not that one was sent.
 		renderCall(args, theme) {
 			const arrow = args.priority ? theme.fg("warning", " ⇨ ") : theme.fg("muted", " → ");
-			let head = theme.fg("toolTitle", theme.bold("SendToAgent")) + arrow + theme.fg("accent", args.target_id ?? "…");
+			let head = theme.fg("toolTitle", theme.bold("send_to_agent")) + arrow + theme.fg("accent", args.target_id ?? "…");
 			if (args.priority) head += theme.fg("warning", " (priority / steer)");
 			return new Text(head, 0, 0);
 		},
@@ -537,7 +537,7 @@ export default function (pi: ExtensionAPI) {
 		const ok = await sendControl(name, "orchestrated-by");
 		return ok
 			? `Adopted existing agent ${name} (pane ${existing.paneId}) as worker.`
-			: `Adopted ${name} (pane ${existing.paneId}) — it is not a listening pi; run \`/orchestrated-by ${selfId()}\` inside it (or it can't SendToAgent back).`;
+			: `Adopted ${name} (pane ${existing.paneId}) — it is not a listening pi; run \`/orchestrated-by ${selfId()}\` inside it (or it can't send_to_agent back).`;
 	}
 
 	/**
@@ -701,7 +701,7 @@ export default function (pi: ExtensionAPI) {
 		return `This agent is now orchestrated by ${id}.`;
 	}
 
-	// ── CreateAgentPanel tool (orchestrator only) ──
+	// ── create_agent_panel tool (orchestrator only) ──
 
 	pi.registerTool({
 		name: CREATE_TOOL,
@@ -710,10 +710,10 @@ export default function (pi: ExtensionAPI) {
 			"Create a new team member: splits a herdr pane next to you and starts a pi worker there that is orchestrated by you. " +
 			"Workers are named agent-<name> (default agent-<type> or agent-N). Use `type` to describe the kind of agent (explore, research, review, implement, test, …) and `purpose` for a one-line charter " +
 			"(e.g. 'explore only, never edit files'). `model` defaults to your own model, except explore/research default to xai/grok-4.6. " +
-			"`initial_prompt` is delivered as the worker's first brief right after startup. Returns the worker's id for SendToAgent.",
+			"`initial_prompt` is delivered as the worker's first brief right after startup. Returns the worker's id for send_to_agent.",
 		promptSnippet: "Spawn a new orchestrated pi worker in a neighboring herdr pane (type, purpose, model, initial brief)",
 		promptGuidelines: [
-			"Use CreateAgentPanel when the user asks for a new team member / worker / agent panel, or when a task benefits from a separate agent (e.g. an explore-only scout). Give it a concrete initial_prompt.",
+			"Use create_agent_panel when the user asks for a new team member / worker / agent panel, or when a task benefits from a separate agent (e.g. an explore-only scout). Give it a concrete initial_prompt.",
 		],
 		parameters: Type.Object({
 			name: Type.Optional(Type.String({ description: "Short name; becomes agent-<name>. Defaults to the type or a number." })),
@@ -725,7 +725,7 @@ export default function (pi: ExtensionAPI) {
 			initial_prompt: Type.Optional(Type.String({ description: "First brief for the worker (Markdown). Self-contained: goal, context, constraints, what to report back." })),
 		}),
 		async execute(_id, params, _signal, onUpdate, ctx) {
-			if (!isOrchestrator()) throw new Error("CreateAgentPanel is only available to an orchestrator (run /team here first).");
+			if (!isOrchestrator()) throw new Error("create_agent_panel is only available to an orchestrator (run /team here first).");
 			onUpdate?.({ content: [{ type: "text", text: "Splitting pane and starting worker…" }], details: {} });
 			const create = () => createAgent(
 				{ name: params.name, direction: params.direction as Direction | undefined, type: params.type, purpose: params.purpose, model: params.model, thinking: params.thinking, initialPrompt: params.initial_prompt },
@@ -739,14 +739,14 @@ export default function (pi: ExtensionAPI) {
 				`Worker ${r.name} ready in pane ${r.paneId} (${r.how}).`,
 				meta?.type || meta?.purpose ? `Role: ${[meta?.type, meta?.purpose].filter(Boolean).join(" — ")}` : undefined,
 				r.model ? `Model: ${r.model}` : undefined,
-				params.initial_prompt ? "Initial brief delivered; its report will arrive as an [agent] message on a later turn." : `No initial brief given; use SendToAgent({ target_id: "${r.name}", … }) to task it.`,
+				params.initial_prompt ? "Initial brief delivered; its report will arrive as an [agent] message on a later turn." : `No initial brief given; use send_to_agent({ target_id: "${r.name}", … }) to task it.`,
 			]
 				.filter(Boolean)
 				.join("\n");
 			return { content: [{ type: "text", text }], details: { ...r, type: meta?.type, purpose: meta?.purpose, initial_prompt: params.initial_prompt } };
 		},
 		renderCall(args, theme) {
-			const bits = [theme.fg("toolTitle", theme.bold("CreateAgentPanel")), theme.fg("accent", `agent-${args.name ?? args.type ?? "N"}`)];
+			const bits = [theme.fg("toolTitle", theme.bold("create_agent_panel")), theme.fg("accent", `agent-${args.name ?? args.type ?? "N"}`)];
 			if (args.direction) bits.push(theme.fg("muted", args.direction));
 			if (args.type) bits.push(theme.fg("muted", `type=${args.type}`));
 			if (args.model) bits.push(theme.fg("dim", args.model));
@@ -769,7 +769,7 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	/** /team add → enable team mode and ask the orchestrator LLM to create the member with CreateAgentPanel. */
+	/** /team add → enable team mode and ask the orchestrator LLM to create the member with create_agent_panel. */
 	function requestAdd(words: string[], ctx: ExtensionContext): string {
 		let dir: Direction | undefined;
 		let type: string | undefined;
@@ -781,7 +781,7 @@ export default function (pi: ExtensionAPI) {
 		}
 		const purpose = rest.join(" ").replace(/^["']|["']$/g, "").trim();
 		const lines = [
-			`Add a team member now using the CreateAgentPanel tool (do not use herdr CLI commands for this).`,
+			`Add a team member now using the create_agent_panel tool (do not use herdr CLI commands for this).`,
 			`- direction: ${dir ?? "right"}`,
 			type ? `- type: ${type}${TYPE_HINTS[type] ? ` (${TYPE_HINTS[type]})` : ""}` : `- type: (none given — pick one that fits, or leave it generic)`,
 			purpose ? `- purpose: ${purpose}` : `- purpose: (not given — write a one-line charter${type ? ` for a ${type} agent` : ""})`,
@@ -796,7 +796,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.registerCommand("team", {
-		description: "Herdr team: /team add [right|down|left|up] [type] [purpose…] → orchestrator creates a pi worker via CreateAgentPanel · list · release <name> · adopt <name> · from <id>",
+		description: "Herdr team: /team add [right|down|left|up] [type] [purpose…] → orchestrator creates a pi worker via create_agent_panel · list · release <name> · adopt <name> · from <id>",
 		getArgumentCompletions: (prefix) => {
 			const items = [
 				{ value: "add ", label: "add [direction] [type] [purpose…]", description: "Have the orchestrator create a worker (default: stack right)" },
@@ -815,7 +815,7 @@ export default function (pi: ExtensionAPI) {
 			try {
 				let msg: string;
 				if (!state.orchestratedBy && !state.teamMode) {
-					state.teamMode = true; // this pane is now an orchestrator -> CreateAgentPanel becomes available
+					state.teamMode = true; // this pane is now an orchestrator -> create_agent_panel becomes available
 					persist();
 					updateUi();
 				}
@@ -869,10 +869,10 @@ export default function (pi: ExtensionAPI) {
 			sections.push(
 				state.workers.length
 					? `You are the orchestrator for ${roster.join(", ")} — you work through them, but you work hard on giving them the right tasks. Each worker is a separate pi agent in its own herdr pane (same working directory, its own context; it sees nothing of this conversation).`
-					: `You are an orchestrator with no workers yet. Create team members with CreateAgentPanel (type/purpose/model/initial_prompt); they become pi agents in neighboring herdr panes that you task through SendToAgent.`,
-				`- Add workers with CreateAgentPanel. Explore/research scouts default to xai/grok-4.6; implementers default to your model. Always hand over a concrete initial_prompt.`,
+					: `You are an orchestrator with no workers yet. Create team members with create_agent_panel (type/purpose/model/initial_prompt); they become pi agents in neighboring herdr panes that you task through send_to_agent.`,
+				`- Add workers with create_agent_panel. Explore/research scouts default to xai/grok-4.6; implementers default to your model. Always hand over a concrete initial_prompt.`,
 				`- Respect each worker's charter: do not ask an explore-only agent to edit files; spawn an implement agent instead.`,
-				`- Delegate with SendToAgent({ target_id, message, priority }). Briefs must be self-contained: goal, relevant context you already have, constraints, definition of done, and what to report back.`,
+				`- Delegate with send_to_agent({ target_id, message, priority }). Briefs must be self-contained: goal, relevant context you already have, constraints, definition of done, and what to report back.`,
 				`- priority: true steers the worker mid-task (interrupts its current turn) — use for corrections/stop. priority: false (default) queues a follow-up after its current work.`,
 				`- Replies arrive asynchronously as "[agent]" custom messages on a later turn. Do not poll or block for them; finish your turn. To peek at a worker: \`herdr agent get <id>\`, \`herdr agent read <id> --source recent-unwrapped --lines 80\`.`,
 				`- Your id (workers reply to it): ${me}.`,
@@ -886,8 +886,8 @@ export default function (pi: ExtensionAPI) {
 							`- Your role in the team: ${[state.role.type, state.role.purpose].filter(Boolean).join(" — ")}.${state.role.type && TYPE_HINTS[state.role.type] ? ` ${TYPE_HINTS[state.role.type]}` : ""} Stay within this charter; if a request falls outside it, say so to the orchestrator instead of doing it.`,
 						]
 					: []),
-				`- Do the work, then report back with SendToAgent({ target_id: "${state.orchestratedBy}", message }): what you did, where (files/PRs), how you verified, open questions or blockers. Be concise and concrete.`,
-				`- If a brief is ambiguous or blocked, ask the orchestrator via SendToAgent rather than guessing. You have no live back-and-forth; end your turn after sending.`,
+				`- Do the work, then report back with send_to_agent({ target_id: "${state.orchestratedBy}", message }): what you did, where (files/PRs), how you verified, open questions or blockers. Be concise and concrete.`,
+				`- If a brief is ambiguous or blocked, ask the orchestrator via send_to_agent rather than guessing. You have no live back-and-forth; end your turn after sending.`,
 				`- Your id: ${me}.`,
 			);
 		}
@@ -918,7 +918,7 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		startListening();
-		updateUi(); // also gates the SendToAgent tool
+		updateUi(); // also gates the send_to_agent tool
 	});
 
 	function acknowledgePersistedInbox(ctx: ExtensionContext) {

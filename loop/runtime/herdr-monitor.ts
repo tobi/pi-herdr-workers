@@ -16,6 +16,7 @@ export interface HerdrMonitor {
   exitCode?: number;
 }
 export interface MonitorSnapshot { owner: string; nextId: number; monitors: HerdrMonitor[] }
+export interface MonitorWaitResult { reason: string; terminal?: string; ended?: boolean; exit_code?: number | null; signal?: number | null; status?: unknown }
 interface Terminal {
   address: string;
   cwd: string;
@@ -49,10 +50,10 @@ export class HerdrMonitorManager {
   list(): HerdrMonitor[] { return [...this.byId.values()]; }
   get(id: string): HerdrMonitor | undefined { return this.byId.get(id); }
   private persist() { this.onChange?.(this.snapshot()); }
-  private async hc(args: string[], signal?: AbortSignal): Promise<string> {
+  private async hc(args: string[], signal?: AbortSignal, timeout = 15000): Promise<string> {
     signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
     signal.throwIfAborted();
-    const result = await this.exec("hc", args, { timeout: 15000, signal });
+    const result = await this.exec("hc", args, { timeout, signal });
     signal.throwIfAborted();
     if (result.code !== 0 || result.killed) throw new Error(clean(result.stderr || result.stdout || "hc request failed"));
     return result.stdout;
@@ -91,7 +92,7 @@ export class HerdrMonitorManager {
         }
         if (terminal.state !== "finished") throw new Error("Unknown hc terminal state; inspect before retrying.");
       }
-      if (this.list().filter((m) => m.status === "running" || m.status === "unknown").length >= 25) throw new Error("25 monitors tracked; inspect MonitorList before starting more.");
+      if (this.list().filter((m) => m.status === "running" || m.status === "unknown").length >= 25) throw new Error("25 monitors tracked; inspect monitor before starting more.");
       const name = `mon-${this.owner.slice(0, 8)}-${key}`;
       const monitor: HerdrMonitor = {
         id: previous?.id ?? String(this.nextId++), key, command, cwd, description,
@@ -101,7 +102,7 @@ export class HerdrMonitorManager {
       this.persist(); // Recover by name if hc starts but the response is lost.
       try {
         const launched = JSON.parse(await this.hc([
-          "run", "--bg", "--json", "--name", name, "--cwd", cwd,
+          "run", "--bg", "--outlive-parent", "--json", "--name", name, "--cwd", cwd,
           "--label", `pi-monitor=${this.label(monitor)}`, "--", command,
         ], signal)) as { address?: string };
         if (!launched.address) throw new Error("hc run returned no terminal address.");
@@ -136,6 +137,22 @@ export class HerdrMonitorManager {
     await this.terminal(monitor, signal);
     const raw = await this.json<{ text?: string }>(["read", terminalId, "--lines", String(lines)], signal);
     return String(raw.text ?? "").split("\n").filter(Boolean).slice(-lines);
+  }
+  async wait(id: string, timeout = 180, output?: string, signal?: AbortSignal): Promise<MonitorWaitResult> {
+    if (!Number.isFinite(timeout) || timeout < 1 || timeout > 180) throw new Error("Wait timeout must be 1–180 seconds");
+    const m = this.get(id);
+    if (!m) throw new Error("Unknown monitor");
+    const terminal = await this.terminal(m, signal);
+    const args = ["wait", terminal.address, "--json", "--timeout", String(timeout)];
+    if (output !== undefined) {
+      if (!output.length) throw new Error("Wait output cannot be empty");
+      args.push("--output", output);
+    }
+    // Exactly one wait; abort ends this request, never the monitored program.
+    const result = JSON.parse(await this.hc(args, signal, timeout * 1000 + 5000)) as MonitorWaitResult;
+    if (typeof result.reason !== "string") throw new Error("hc wait returned no reason");
+    await this.refresh(m, signal);
+    return result;
   }
   stop(id: string, signal?: AbortSignal): Promise<boolean> {
     return this.serialize(async () => {

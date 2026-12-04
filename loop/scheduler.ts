@@ -34,7 +34,7 @@ export class CronScheduler {
         this.expiryTimes.set(entry.id, entry.expiresAt);
         continue;
       }
-      // A dispatched iteration remains awaiting its durable LoopUpdate after reload.
+      // A dispatched iteration remains awaiting its durable loop_update after reload.
       // Re-arming it here would repeat external work (and race a recovered pending wake).
       this.armTimer(entry);
     }

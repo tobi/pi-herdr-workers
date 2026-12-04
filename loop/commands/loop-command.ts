@@ -212,7 +212,7 @@ export function registerLoopCommand(options: LoopCommandOptions): void {
   pi.registerCommand("loop", {
     description: "Create a loop. Use /loop [interval] [prompt] for scheduled loops, /loop event <source> <prompt> for event loops, or /loop <goal> for a dynamic goal loop.",
     handler: async (args: string, ctx: ExtensionCommandContext) => {
-      if (!ctx.hasUI) throw new Error("/loop requires a UI; use LoopCreate in headless mode.");
+      if (!ctx.hasUI) throw new Error("/loop requires a UI; use loop_create in headless mode.");
       const ui = ctx.ui;
       const route = parseLoopCommandRoute(args);
 

@@ -1,5 +1,5 @@
 /**
- * /loop + Herdr MonitorCreate/List/Stop. Loaded as part of pi-herdr-workers.
+ * /loop + Herdr monitor/List/Stop. Loaded as part of pi-herdr-workers.
  */
 import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -14,7 +14,7 @@ import { HerdrMonitorManager, type MonitorSnapshot } from "./runtime/herdr-monit
 import { CronScheduler } from "./scheduler.js";
 import { LoopStore } from "./store.js";
 import { registerLoopTools } from "./tools/loop-tools.js";
-import { registerMonitorTools } from "./tools/monitor-tools.js";
+import { isReadOnlyMonitorCall, registerMonitorTools } from "./tools/monitor-tools.js";
 import { TriggerSystem } from "./trigger-system.js";
 import type { LoopStoreData, LoopEntry, LoopExpiryDisposition, LoopExpiryReason, LoopExpirySource, LoopFireOrigin } from "./types.js";
 import { LoopWidget } from "./ui/widget.js";
@@ -112,13 +112,14 @@ export default function (pi: ExtensionAPI) {
   // Clear before the settled handler below delivers the next queued wake.
   pi.on("agent_settled", (_event, ctx) => { if (ctx.isIdle()) readOnlyWake = false; });
   pi.on("tool_call", (event) => {
-    const allowed = new Set(["read", "grep", "find", "ls", "LoopList", "LoopUpdate", "LoopDelete", "MonitorList"]);
-    if (readOnlyWake && !allowed.has(event.toolName)) return { block: true, reason: `Read-only loop wake: ${event.toolName} is not allowed.` };
+    const allowed = new Set(["read", "grep", "find", "ls", "loop_list", "loop_update", "loop_delete"]);
+    const monitorRead = isReadOnlyMonitorCall(event.toolName, event.input);
+    if (readOnlyWake && !allowed.has(event.toolName) && !monitorRead) return { block: true, reason: `Read-only loop wake: ${event.toolName} is not allowed.` };
   });
 
   // Lifecycle hooks and the extension event bus are distinct APIs. Bridge advertised sources.
-  pi.on("tool_execution_start", (event) => { if (!event.toolName.startsWith("Loop")) pi.events.emit("tool_execution_start", event); });
-  pi.on("tool_execution_end", (event) => { if (!event.toolName.startsWith("Loop")) pi.events.emit("tool_execution_end", event); });
+  pi.on("tool_execution_start", (event) => { if (!event.toolName.startsWith("loop_")) pi.events.emit("tool_execution_start", event); });
+  pi.on("tool_execution_end", (event) => { if (!event.toolName.startsWith("loop_")) pi.events.emit("tool_execution_end", event); });
   pi.on("turn_start", (event) => pi.events.emit("turn_start", event));
   pi.on("turn_end", (event) => pi.events.emit("turn_end", event));
   pi.on("agent_settled", (event) => pi.events.emit("agent_settled", event));

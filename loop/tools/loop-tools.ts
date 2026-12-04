@@ -177,7 +177,7 @@ function continueDynamicLoop(
     updatedAt: entry.updatedAt,
   });
   if (!updated) {
-    return { applied: false, message: `Loop #${params.id} changed while the update was applied; inspect LoopList and retry.` };
+    return { applied: false, message: `Loop #${params.id} changed while the update was applied; inspect loop_list and retry.` };
   }
   triggerSystem.remove(params.id);
   triggerSystem.add(updated);
@@ -197,7 +197,7 @@ function stopDynamicLoop(
     updatedAt: entry.updatedAt,
   });
   if (!applied) {
-    return { applied: false, message: `Loop #${params.id} changed while the update was applied; inspect LoopList and retry.` };
+    return { applied: false, message: `Loop #${params.id} changed while the update was applied; inspect loop_list and retry.` };
   }
   triggerSystem.remove(params.id);
   return {
@@ -219,14 +219,14 @@ export function registerLoopTools(options: LoopToolsOptions): void {
   } = options;
 
   pi.registerTool({
-    name: "LoopCreate",
-    label: "LoopCreate",
+    name: "loop_create",
+    label: "loop_create",
     renderCall: renderToolCall("Loop", (args) => `create · ${String(toolArg(args, "prompt") ?? "scheduled work").slice(0, 56)}`),
     renderResult: renderToolResult,
     description: `Create a persistent cron, event, hybrid, or idle loop for recurring checks, event reactions, or agent-paced continuation; never use shell sleep loops. Polling needs maxFires; observation-only loops should be readOnly. A completed iteration, unchanged result, or temporarily empty check is not a reason to delete the loop.`,
     promptGuidelines: [
-      "Use LoopCreate with event triggers when possible, or triggerType `idle` with trigger `idle` for agent-paced continuation of one evolving goal.",
-      "Use LoopDelete only for explicit cancellation or a satisfied stop condition—not after a normal, empty, or unchanged iteration. Report the created loop ID.",
+      "Use loop_create with event triggers when possible, or triggerType `idle` with trigger `idle` for agent-paced continuation of one evolving goal.",
+      "Use loop_delete only for explicit cancellation or a satisfied stop condition—not after a normal, empty, or unchanged iteration. Report the created loop ID.",
     ],
     parameters: Type.Object({
       trigger: Type.String({ description: "Cron expression (e.g., '5m', '1h', '0 9 * * 1-5'), event source (e.g., 'tool_execution_start'), hybrid spec, or literal 'idle' with triggerType='idle'" }),
@@ -335,8 +335,8 @@ export function registerLoopTools(options: LoopToolsOptions): void {
   });
 
   pi.registerTool({
-    name: "LoopList",
-    label: "LoopList",
+    name: "loop_list",
+    label: "loop_list",
     renderCall: renderToolCall("Loop", () => "status"),
     renderResult: renderToolResult,
     description: "List controllers, IDs, triggers, and next-fire times; use before create/delete.",
@@ -344,8 +344,8 @@ export function registerLoopTools(options: LoopToolsOptions): void {
     execute() {
       const loops = getStore().list();
       if (loops.length === 0) {
-        return Promise.resolve(textResult("No loops configured. Use LoopCreate to set up a schedule.", {
-          kind: "loop", action: "list", tone: "info", summary: "No loops", expanded: ["Use LoopCreate to set up a schedule."],
+        return Promise.resolve(textResult("No loops configured. Use loop_create to set up a schedule.", {
+          kind: "loop", action: "list", tone: "info", summary: "No loops", expanded: ["Use loop_create to set up a schedule."],
         }));
       }
 
@@ -406,11 +406,11 @@ export function registerLoopTools(options: LoopToolsOptions): void {
   });
 
   pi.registerTool({
-    name: "LoopUpdate",
-    label: "LoopUpdate",
+    name: "loop_update",
+    label: "loop_update",
     renderCall: renderToolCall("Loop", (args) => `update · #${String(toolArg(args, "id") ?? "?")} · ${String(toolArg(args, "status") ?? "continue")}`),
     renderResult: renderToolResult,
-    description: `Update a dynamic loop exactly once after each wake. Use "continue" with state/metrics and optional nextInterval whenever work remains, including empty or unchanged iterations; "completed" only when done; "paused" only for a genuine blocker or required user authority. Persist before notifying the user; never use LoopDelete to finish an iteration.`,
+    description: `Update a dynamic loop exactly once after each wake. Use "continue" with state/metrics and optional nextInterval whenever work remains, including empty or unchanged iterations; "completed" only when done; "paused" only for a genuine blocker or required user authority. Persist before notifying the user; never use loop_delete to finish an iteration.`,
     parameters: Type.Object({
       id: Type.String({ description: "Dynamic loop ID to update" }),
       status: Type.String({ description: "continue, completed, or paused", enum: ["continue", "completed", "paused"] }),
@@ -426,24 +426,24 @@ export function registerLoopTools(options: LoopToolsOptions): void {
       const entry = store.get(params.id);
       if (!entry) {
         return Promise.resolve(textResult(`Loop #${params.id} not found`, {
-          kind: "loop", action: "update", tone: "error", summary: `Loop #${params.id} not found`, expanded: ["Use LoopList to find valid loop IDs."],
+          kind: "loop", action: "update", tone: "error", summary: `Loop #${params.id} not found`, expanded: ["Use loop_list to find valid loop IDs."],
         }));
       }
       if (entry.orchestration) {
-        const message = `Loop #${params.id} is orchestration-owned. Use OrchestrationGet to inspect it or LoopDelete to cancel it.`;
+        const message = `Loop #${params.id} is orchestration-owned. Use OrchestrationGet to inspect it or loop_delete to cancel it.`;
         return Promise.resolve(textResult(message, {
           kind: "loop", action: "update", tone: "error", summary: `Loop #${params.id} update rejected`, expanded: [message],
         }));
       }
       if (entry.workflow) {
-        const message = `Loop #${params.id} is workflow-owned. Use WorkflowTransition for state changes or LoopDelete to cancel it.`;
+        const message = `Loop #${params.id} is workflow-owned. Use WorkflowTransition for state changes or loop_delete to cancel it.`;
         return Promise.resolve(textResult(message, {
           kind: "loop", action: "update", tone: "error", summary: `Loop #${params.id} update rejected`, expanded: [message],
         }));
       }
       if (entry.trigger.type !== "dynamic" || !entry.dynamic) {
         return Promise.resolve(textResult(`Loop #${params.id} is not a dynamic loop`, {
-          kind: "loop", action: "update", tone: "error", summary: `Loop #${params.id} is not dynamic`, expanded: ["Use LoopUpdate only for dynamic loops."],
+          kind: "loop", action: "update", tone: "error", summary: `Loop #${params.id} is not dynamic`, expanded: ["Use loop_update only for dynamic loops."],
         }));
       }
 
@@ -478,11 +478,11 @@ export function registerLoopTools(options: LoopToolsOptions): void {
   });
 
   pi.registerTool({
-    name: "LoopDelete",
-    label: "LoopDelete",
+    name: "loop_delete",
+    label: "loop_delete",
     renderCall: renderToolCall("Loop", (args) => `${String(toolArg(args, "action") ?? "delete")} · #${String(toolArg(args, "id") ?? "?")}`),
     renderResult: renderToolResult,
-    description: `Pause or delete a loop. Do neither after a normal, empty, or unchanged iteration: recurring loops persist and dynamic loops use LoopUpdate. Delete only for explicit cancellation or a satisfied stop condition; pause only for a genuine temporary blocker or required user authority.`,
+    description: `Pause or delete a loop. Do neither after a normal, empty, or unchanged iteration: recurring loops persist and dynamic loops use loop_update. Delete only for explicit cancellation or a satisfied stop condition; pause only for a genuine temporary blocker or required user authority.`,
     parameters: Type.Object({
       id: Type.String({ description: "Loop ID to delete or pause" }),
       action: Type.Optional(Type.String({ description: "delete or pause (default: delete)", enum: ["delete", "pause"], default: "delete" })),
@@ -515,13 +515,13 @@ export function registerLoopTools(options: LoopToolsOptions): void {
             }));
           }
           return Promise.resolve(textResult(`Loop #${id} not found`, {
-            kind: "loop", action: "pause", tone: "error", summary: `Loop #${id} not found`, expanded: ["Use LoopList to find valid loop IDs."],
+            kind: "loop", action: "pause", tone: "error", summary: `Loop #${id} not found`, expanded: ["Use loop_list to find valid loop IDs."],
           }));
         }
         getTriggerSystem().remove(id);
         updateWidget();
         return Promise.resolve(textResult(`Loop #${id} paused`, {
-          kind: "loop", action: "pause", tone: "warning", summary: `Loop #${id} paused`, expanded: ["Use LoopList to inspect paused loops."],
+          kind: "loop", action: "pause", tone: "warning", summary: `Loop #${id} paused`, expanded: ["Use loop_list to inspect paused loops."],
         }));
       }
 
@@ -540,7 +540,7 @@ export function registerLoopTools(options: LoopToolsOptions): void {
         }));
       }
       return Promise.resolve(textResult(`Loop #${id} not found`, {
-        kind: "loop", action: "delete", tone: "error", summary: `Loop #${id} not found`, expanded: ["Use LoopList to find valid loop IDs."],
+        kind: "loop", action: "delete", tone: "error", summary: `Loop #${id} not found`, expanded: ["Use loop_list to find valid loop IDs."],
       }));
     },
   });

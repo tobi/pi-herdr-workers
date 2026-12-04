@@ -23,6 +23,7 @@ function harness() {
       if (!terminal) throw new Error("not found");
       if (args[0] === "get") result = terminal;
       else if (args[0] === "read") result = { text: "first\nsecond\nthird\n" };
+      else if (args[0] === "wait") result = { reason: terminal.state === "finished" ? "exit" : "timeout", ended: terminal.state === "finished", exit_code: terminal.exit_code };
       else if (args[0] === "kill") { terminal.state = "finished"; terminal.exit_code = 143; result = {}; }
       else throw new Error(`Unexpected hc command: ${args}`);
     }
@@ -38,7 +39,7 @@ describe("hc monitors", () => {
     const command = "printf '%s' \"a'b\" && echo done";
     const monitor = await manager.create(command, "test", "/tmp/a b");
     expect(monitor.terminalId).toBe("t1");
-    expect(calls[0]).toEqual(["run", "--bg", "--json", "--name", monitor.name, "--cwd", "/tmp/a b", "--label", expect.stringContaining("pi-monitor="), "--", command]);
+    expect(calls[0]).toEqual(["run", "--bg", "--outlive-parent", "--json", "--name", monitor.name, "--cwd", "/tmp/a b", "--label", expect.stringContaining("pi-monitor="), "--", command]);
     expect(calls[0]).not.toContain("--rm");
   });
   test("reattaches to a running command and serializes concurrent creates", async () => {
@@ -104,6 +105,18 @@ describe("hc monitors", () => {
     const { manager } = harness();
     const monitor = await manager.create("echo test");
     expect(await manager.readTail(monitor.terminalId, 2)).toEqual(["second", "third"]);
+  });
+  test("wait uses one bounded hc wait, preserves timeout and exit evidence", async () => {
+    const { manager, calls, terminals } = harness();
+    const m = await manager.create("echo test");
+    expect((await manager.wait(m.id, 2, "ready")).reason).toBe("timeout");
+    expect(calls.filter(c => c[0] === "wait")).toEqual([["wait", "t1", "--json", "--timeout", "2", "--output", "ready"]]);
+    Object.assign(terminals.get("t1"), { state: "finished", exit_code: 7 });
+    expect((await manager.wait(m.id)).exit_code).toBe(7);
+    expect(m.status).toBe("error");
+    terminals.get("t1").labels = {};
+    await expect(manager.wait(m.id)).rejects.toThrow("not owned");
+    expect(calls.filter(c => c[0] === "wait")).toHaveLength(2);
   });
   test("empty commands, aborted requests, and disposal never launch", async () => {
     const { manager, calls } = harness();

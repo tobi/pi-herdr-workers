@@ -1,7 +1,7 @@
 import type { ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { LoopStore } from "../store.js";
 
-/** A compact, composable status rail. Detailed rosters belong in LoopList/MonitorList. */
+/** A compact, composable status rail. Detailed rosters belong in loop_list/monitor. */
 export class LoopWidget {
   private ui: ExtensionUIContext | undefined;
   private previous: string | undefined;
@@ -34,7 +34,7 @@ export class LoopWidget {
       parts.push(`${monitors.length} monitor${monitors.length === 1 ? "" : "s"}`);
       if (unknown) parts.push(`${unknown} unverified`);
       if (failed) parts.push(`${failed} unavailable`);
-      // No fake output activity: live process status is explicitly refreshed by MonitorList.
+      // No fake output activity: live process status is explicitly refreshed by monitor.
     }
     const text = parts.join(" · ") || undefined;
     if (text !== this.previous) { this.previous = text; this.ui.setStatus("loops", text); }
