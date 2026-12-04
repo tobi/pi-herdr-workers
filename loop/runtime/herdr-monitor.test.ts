@@ -7,8 +7,11 @@ function harness() {
   const terminals = new Map<string, any>();
   let serial = 0;
   let loseLaunchResponse = false;
-  const exec: ExtensionAPI["exec"] = async (command, args = []) => {
-    expect(command).toBe("hc");
+  const exec: ExtensionAPI["exec"] = async (command, shellArgs = [], options) => {
+    expect(command).toBe("bash");
+    expect(shellArgs.slice(0, 3)).toEqual(["-c", 'exec hc "$@"', "hc"]);
+    expect(options?.cwd).toBe(process.cwd());
+    const args = shellArgs.slice(3);
     calls.push(args);
     const option = (name: string) => args[args.indexOf(name) + 1];
     let result: unknown;
@@ -117,6 +120,18 @@ describe("hc monitors", () => {
     terminals.get("t1").labels = {};
     await expect(manager.wait(m.id)).rejects.toThrow("not owned");
     expect(calls.filter(c => c[0] === "wait")).toHaveLength(2);
+  });
+  test("watch replacement with [] preserves used wake budget and clears pending evidence", async () => {
+    const { manager, terminals } = harness();
+    const m = await manager.create("echo test");
+    m.watch = { rules: [{ regexp: "error", prompt: "inspect" }], maxWakes: 25, wakes: 4, droppedLines: 0, status: "watching", pending: { key: "pending", firstAt: 0, lastAt: 0, total: 1, counts: [1], lines: ["error"] } };
+    await manager.configureWatch(m.id, []);
+    expect(m.watch.status).toBe("disabled"); expect(m.watch.wakes).toBe(4); expect(m.watch.pending).toBeUndefined();
+    await expect(manager.configureWatch(m.id, [{ regexp: "[", prompt: "inspect" }])).rejects.toThrow();
+    expect(m.watch.status).toBe("disabled");
+    terminals.get("t1").labels = {};
+    await expect(manager.configureWatch(m.id, [])).rejects.toThrow("not owned");
+    manager.dispose();
   });
   test("empty commands, aborted requests, and disposal never launch", async () => {
     const { manager, calls } = harness();

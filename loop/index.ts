@@ -2,6 +2,7 @@
  * /loop + Herdr monitor/List/Stop. Loaded as part of pi-herdr-workers.
  */
 import { existsSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { registerLoopCommand } from "./commands/loop-command.js";
 import { atMaxFires } from "./loop-reducer.js";
@@ -41,7 +42,7 @@ export default function (pi: ExtensionAPI) {
   let store = new LoopStore();
   let scheduler: CronScheduler;
   let triggerSystem: TriggerSystem;
-  const monitors = new HerdrMonitorManager(pi.exec.bind(pi));
+  const monitors = new HerdrMonitorManager(pi.exec.bind(pi), () => _latestCtx?.cwd ?? process.cwd());
   const widget = new LoopWidget(store, monitors, (id) => scheduler?.nextFire(id));
 
   function createScheduler(loopStore: LoopStore): CronScheduler {
@@ -78,6 +79,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => {
     _latestCtx = ctx;
     const entries = ctx.sessionManager.getEntries();
+    monitors.restore({ owner: randomUUID(), nextId: 1, monitors: [] });
     const monitorState = entries.filter((e) => e.type === "custom" && e.customType === MONITOR_LOG)
       .map((e) => e.type === "custom" ? e.data as { sessionId: string; scope: string; snapshot: MonitorSnapshot } : undefined)
       .filter((d) => d?.sessionId === ctx.sessionManager.getSessionId() && d.scope === monitorScope).at(-1);
@@ -87,6 +89,14 @@ export default function (pi: ExtensionAPI) {
       pi.appendEntry(MONITOR_LOG, { sessionId: ctx.sessionManager.getSessionId(), scope: monitorScope, snapshot });
       widget.update();
     };
+    monitors.setWatchHooks({
+      canDeliver: () => running && (_latestCtx?.mode === "tui" || _latestCtx?.mode === "rpc") && _latestCtx.isIdle() && !_latestCtx.hasPendingMessages(),
+      deliver: message => pi.sendMessage({ customType: "pi-monitor-watch", content: message.content, display: true, details: { deliveryKey: message.key, monitorId: message.monitorId, terminal: message.terminal } }, { deliverAs: "followUp", triggerTurn: true }),
+    });
+    if (ctx.mode === "tui" || ctx.mode === "rpc") {
+      const deliveredWatches = new Set(entries.filter(e => e.type === "custom_message" && e.customType === "pi-monitor-watch").map(e => (e as { details?: { deliveryKey?: string } }).details?.deliveryKey).filter((key): key is string => !!key));
+      await monitors.resumeWatches(deliveredWatches);
+    }
     const saved = entries.filter((e) => e.type === "custom" && e.customType === PENDING_LOG)
       .map((e) => e.type === "custom" ? e.data as { sessionId: string; pending: ReducerNotification[] } : undefined)
       .filter((d) => d?.sessionId === ctx.sessionManager.getSessionId()).at(-1);
@@ -107,10 +117,14 @@ export default function (pi: ExtensionAPI) {
       if (key) notificationRuntime.acknowledge(key);
     }
   }
-  pi.on("context", (_event, ctx) => acknowledgePersistedWakes(ctx));
+  function acknowledgeMonitorWatches(ctx: ExtensionContext) {
+    const delivered = new Set(ctx.sessionManager.getEntries().filter(e => e.type === "custom_message" && e.customType === "pi-monitor-watch").map(e => (e as { details?: { deliveryKey?: string } }).details?.deliveryKey).filter((key): key is string => !!key));
+    monitors.acknowledgeWatches(delivered);
+  }
+  pi.on("context", (_event, ctx) => { acknowledgePersistedWakes(ctx); acknowledgeMonitorWatches(ctx); });
   pi.on("agent_settled", (_event, ctx) => acknowledgePersistedWakes(ctx));
   // Clear before the settled handler below delivers the next queued wake.
-  pi.on("agent_settled", (_event, ctx) => { if (ctx.isIdle()) readOnlyWake = false; });
+  pi.on("agent_settled", (_event, ctx) => { if (ctx.isIdle()) readOnlyWake = false; acknowledgeMonitorWatches(ctx); monitors.flushWatches(); });
   pi.on("tool_call", (event) => {
     const allowed = new Set(["read", "grep", "find", "ls", "loop_list", "loop_update", "loop_delete"]);
     const monitorRead = isReadOnlyMonitorCall(event.toolName, event.input);

@@ -2,7 +2,7 @@
 
 One Pi package for **teams of agents in [Herdr](https://herdr.dev) panes**, **`/split-handoff` / `/split-fork`**, **scheduled/event/idle `/loop` re-wakes**, and **background monitors** running in persistent `hc` terminals.
 
-No extra npm dependencies. Peer APIs come from Pi (`pi-coding-agent`, `pi-tui`, `typebox`). Requires a Herdr-managed pane (`HERDR_ENV=1`) for `/team`; monitors require an hc-managed session (`HC_TERMINAL_ID`) and `hc` (Herdr Core) on PATH.
+Regex watches use the pure-JavaScript `re2js` dependency for bounded, linear-time matching (no native build). Peer APIs come from Pi (`pi-coding-agent`, `pi-tui`, `typebox`). Requires a Herdr-managed pane (`HERDR_ENV=1`) for `/team`; monitors require an hc-managed session (`HC_TERMINAL_ID`) and `hc` (Herdr Core) on PATH.
 
 ```bash
 pi install git:github.com/tobi/pi-herdr-workers
@@ -115,6 +115,25 @@ monitor(op="kill", id="1")
 ```
 
 ---
+
+## Output watches
+
+```text
+monitor(op="start", command="bun dev", watch=[{regexp:"error|failed", prompt:"Investigate errors"}])
+monitor(op="watch", id="1", watch=[{regexp:"(?i)ready", prompt:"Check readiness"}])
+monitor(op="read", id="1", watch=[])  # disable while reading
+monitor(op="watch", id="1", watch=[]) # disable only
+```
+
+- `watch` is a complete replacement, usable on any operation with an `id`, or on start. Omission preserves the current watch; `[]` stops its subscription and clears undelivered matches. Already delivered Pi messages cannot be recalled.
+- One shared **`hc connect`** shell/socket bridge uses framed, read-only `terminal.attach` streams. All hc processes run through a shell in Pi’s current cwd. Watches never poll, type into a terminal, resize it, or start/focus a desktop pane. Quiet armed watches have no polling timers.
+- Match new **completed lines**, stripping terminal escapes. Initial screens/repaints are ignored; output before attachment or during disconnection is deliberately not replayed. This is for line-oriented logs, not semantic full-screen UI changes. Read startup output separately.
+- At most 8 RE2 patterns (512 chars each), compiled together once with a 1 MiB matching-memory budget. Lines over 4096 chars are dropped; evidence retains 20 recent lines, 1000 chars each, plus counts. Patterns use RE2 syntax, not JavaScript backreferences/lookahead.
+- One mutable pending batch per monitor: 1s debounce, 5s maximum **eligibility** delay. Busy agents wait until settled; further hits update that batch, not Pi’s queue. Idle agents receive one extension-authored follow-up at a time. Program output is explicitly untrusted evidence.
+- Default **25-wake lifetime budget** per monitor. Used wakes survive reload, rerun and rule replacement. Exhaustion stops the output subscription; raise `maxWakes` explicitly (max 1000), alongside `watch`, to rearm. `[]` is not a budget reset.
+- Pending evidence and charged/delivered keys are journaled before delivery and acknowledged from persisted Pi messages. Reload restores pending evidence/budget, never replays delivered matches, and opens a new stream that skips its initial paint. The newest evidence may not survive a crash before its bounded checkpoint.
+- A disconnected stream or missing snapshot boundary becomes a visible watch error in `monitor(op="list")`. Reapply `watch` to reconnect; no hidden infinite reconnect loop.
+- Tests: `bun test loop`. Opt-in Unix live socket smoke: `bun scripts/monitor-watch-smoke.ts` (creates and cleans up only its own test terminal; no LLM calls).
 
 ## Durable state and lifecycle
 

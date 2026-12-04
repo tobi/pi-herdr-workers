@@ -7,6 +7,9 @@ test("read-only wakes allow inspection/wait but never monitor start/kill", () =>
   for (const op of ["start", "kill", undefined]) expect(isReadOnlyMonitorCall("monitor", { op })).toBe(false);
   expect(isReadOnlyMonitorCall("monitor", null)).toBe(false);
   expect(isReadOnlyMonitorCall("other", { op: "read" })).toBe(false);
+  expect(isReadOnlyMonitorCall("monitor", { op: "read", watch: [] })).toBe(false);
+  expect(isReadOnlyMonitorCall("monitor", { op: "list", maxWakes: 50 })).toBe(false);
+  expect(isReadOnlyMonitorCall("monitor", { op: "watch", watch: [] })).toBe(false);
 });
 
 test("one monitor tool routes start/list/read/wait/kill and rejects missing arguments", async () => {
@@ -23,6 +26,7 @@ test("one monitor tool routes start/list/read/wait/kill and rejects missing argu
       readTail: async (...args: unknown[]) => { calls.push(["read", ...args]); return ["hello"]; },
       wait: async (...args: unknown[]) => { calls.push(["wait", ...args]); return { reason: "timeout", ended: false }; },
       stop: async (...args: unknown[]) => { calls.push(["kill", ...args]); return true; },
+      configureWatch: async (id: string, rules: unknown[]) => { calls.push(["watch", id, rules]); (m as any).watch = { status: rules.length ? "watching" : "disabled", rules, wakes: 0, maxWakes: 25 }; return m; },
     };
     registerMonitorTools({ pi: { registerTool: (t: any) => { tool = t; } } as ExtensionAPI, getMonitors: () => manager, updateWidget: () => {} });
     const run = (params: unknown) => tool.execute("call", params, undefined, undefined, { cwd: "/project" });
@@ -32,6 +36,12 @@ test("one monitor tool routes start/list/read/wait/kill and rejects missing argu
     expect((await run({ op: "wait", id: "1", timeout: 2, output: "ready" })).content[0].text).toContain("timeout");
     expect((await run({ op: "kill", id: "1" })).content[0].text).toContain("kept");
     expect(calls.map((c: any) => c[0])).toEqual(["start", "read", "wait", "kill"]);
+    expect((await run({ op: "watch", id: "1", watch: [{ regexp: "error", prompt: "inspect" }] })).content[0].text).toContain("watching");
+    await run({ op: "read", id: "1", watch: [] });
+    expect((m as any).watch.status).toBe("disabled");
+    await expect(run({ op: "watch", id: "1" })).rejects.toThrow("requires watch");
+    await expect(run({ op: "read", watch: [] })).rejects.toThrow("requires id");
+    await expect(run({ op: "start", command: "never launch", watch: [{ regexp: "[", prompt: "inspect" }] })).rejects.toThrow();
     await expect(run({ op: "start" })).rejects.toThrow("requires command");
     await expect(run({ op: "kill" })).rejects.toThrow("requires id");
     await expect(run({ op: "wait", id: "foreign" })).rejects.toThrow("Unknown monitor");

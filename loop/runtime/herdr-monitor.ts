@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { hcShell } from "./hc-output.js";
+import { compileWatch, MonitorWatchRuntime, type WatchHooks, type WatchRule, type WatchState } from "./monitor-watch.js";
 
 export type HerdrMonitorStatus = "running" | "idle" | "stopped" | "error" | "unknown";
 export interface HerdrMonitor {
@@ -14,6 +16,7 @@ export interface HerdrMonitor {
   startedAt: number;
   reused: boolean;
   exitCode?: number;
+  watch?: WatchState;
 }
 export interface MonitorSnapshot { owner: string; nextId: number; monitors: HerdrMonitor[] }
 export interface MonitorWaitResult { reason: string; terminal?: string; ended?: boolean; exit_code?: number | null; signal?: number | null; status?: unknown }
@@ -34,12 +37,51 @@ export class HerdrMonitorManager {
   private nextId = 1;
   private mutation = Promise.resolve();
   private lifetime = new AbortController();
-  dispose() { this.lifetime.abort(); this.onChange = undefined; }
+  dispose() { this.watches.dispose(); this.lifetime.abort(); this.onChange = undefined; }
   onChange?: (snapshot: MonitorSnapshot) => void;
-  constructor(private exec: ExtensionAPI["exec"]) {}
+  private watches: MonitorWatchRuntime;
+  constructor(private exec: ExtensionAPI["exec"], private currentCwd = () => process.cwd()) {
+    this.watches = new MonitorWatchRuntime(currentCwd, { changed: () => this.persist(), canDeliver: () => false, deliver: () => {} });
+  }
+  setWatchHooks(hooks: Omit<WatchHooks, "changed">) {
+    this.watches.dispose();
+    this.watches = new MonitorWatchRuntime(this.currentCwd, { ...hooks, changed: () => this.persist() });
+  }
+  async resumeWatches(delivered: Set<string>) {
+    for (const m of this.list()) this.watches.recover(m, delivered);
+    await Promise.all(this.list().filter(m => m.watch?.rules.length).map(m => this.armWatch(m)));
+  }
+  acknowledgeWatches(delivered: Set<string>) {
+    for (const m of this.list()) this.watches.acknowledge(m, delivered);
+  }
+  flushWatches() { this.watches.flush(); }
+  private async armWatch(m: HerdrMonitor) {
+    try {
+      const terminal = await this.terminal(m);
+      if (terminal.state === "live") await this.watches.arm(m, this.label(m));
+      else this.watches.trackEnded(m);
+    } catch (error) {
+      if (m.watch) { m.watch.status = "error"; m.watch.error = String(error).slice(0, 512); this.persist(); }
+    }
+  }
+  configureWatch(id: string, rules: WatchRule[], maxWakes?: number, signal?: AbortSignal): Promise<HerdrMonitor> {
+    return this.serialize(async () => {
+      compileWatch(rules);
+      if (maxWakes !== undefined && (!Number.isSafeInteger(maxWakes) || maxWakes < 1 || maxWakes > 1000)) throw new Error("maxWakes must be an integer from 1 to 1000");
+      const m = this.get(id); if (!m) throw new Error("Unknown monitor");
+      await this.terminal(m, signal);
+      this.watches.detach(id);
+      const wakes = m.watch?.wakes ?? 0, limit = maxWakes ?? m.watch?.maxWakes ?? 25;
+      m.watch = { rules: structuredClone(rules), maxWakes: limit, wakes, droppedLines: 0, status: !rules.length ? "disabled" : wakes >= limit ? "exhausted" : "connecting" };
+      this.persist();
+      if (rules.length) await this.armWatch(m);
+      return m;
+    });
+  }
 
   snapshot(): MonitorSnapshot { return structuredClone({ owner: this.owner, nextId: this.nextId, monitors: this.list() }); }
   restore(snapshot: MonitorSnapshot) {
+    this.watches.dispose();
     if (typeof snapshot.owner !== "string" || !snapshot.owner || !Number.isSafeInteger(snapshot.nextId) || snapshot.nextId < 1 || !Array.isArray(snapshot.monitors)) throw new Error("Invalid hc monitor snapshot");
     this.owner = snapshot.owner;
     this.nextId = snapshot.nextId;
@@ -53,7 +95,7 @@ export class HerdrMonitorManager {
   private async hc(args: string[], signal?: AbortSignal, timeout = 15000): Promise<string> {
     signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
     signal.throwIfAborted();
-    const result = await this.exec("hc", args, { timeout, signal });
+    const result = await this.exec("bash", hcShell(args), { timeout, signal, cwd: this.currentCwd() });
     signal.throwIfAborted();
     if (result.code !== 0 || result.killed) throw new Error(clean(result.stderr || result.stdout || "hc request failed"));
     return result.stdout;
@@ -93,10 +135,12 @@ export class HerdrMonitorManager {
         if (terminal.state !== "finished") throw new Error("Unknown hc terminal state; inspect before retrying.");
       }
       if (this.list().filter((m) => m.status === "running" || m.status === "unknown").length >= 25) throw new Error("25 monitors tracked; inspect monitor before starting more.");
+      if (previous) this.watches.detach(previous.id);
       const name = `mon-${this.owner.slice(0, 8)}-${key}`;
       const monitor: HerdrMonitor = {
         id: previous?.id ?? String(this.nextId++), key, command, cwd, description,
         terminalId: name, name, status: "unknown", startedAt: Date.now(), reused: false,
+        watch: previous?.watch ? { ...structuredClone(previous.watch), pending: undefined, inFlight: undefined } : undefined,
       };
       this.byId.set(monitor.id, monitor);
       this.persist(); // Recover by name if hc starts but the response is lost.
@@ -109,6 +153,7 @@ export class HerdrMonitorManager {
         monitor.terminalId = launched.address;
         monitor.status = "running";
         this.persist();
+        if (monitor.watch?.rules.length) await this.armWatch(monitor);
         return monitor;
       } catch (error) {
         monitor.status = "unknown";
